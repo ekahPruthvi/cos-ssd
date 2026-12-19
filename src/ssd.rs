@@ -1,11 +1,14 @@
-use gtk4::{gdk, prelude::*, ApplicationWindow, Box as GtkBox, Button, GestureDrag, Image, Label, glib, Orientation};
+use chrono::Local;
+use gtk4::{
+    ApplicationWindow, Box as GtkBox, Button, GestureDrag, Image, Label, Orientation, gdk, glib,
+    prelude::*,
+};
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
-use niri_ipc::{socket::Socket, Action, PositionChange, Request, Response, SizeChange};
-use std::cell::RefCell;
+use niri_ipc::{Action, PositionChange, Request, Response, SizeChange, socket::Socket};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
-use chrono::Local;
 
 use crate::card::{self, CardSpec};
 
@@ -32,10 +35,38 @@ const MIN_RESIZE: i32 = 100;
 const CARD_TRIGGER: i32 = 140;
 
 const PROBE_PATH: &str = "/var/lib/cynager/info.probe";
+const PANEL_CLOSE_ANIM_MS: u64 = 280;
+
+fn close_panel(
+    float_panel: &GtkBox,
+    panel_win: &ApplicationWindow,
+    btn_float: &Button,
+    panel_open: &Rc<Cell<bool>>,
+    panel_gen: &Rc<Cell<u32>>,
+) {
+    panel_open.set(false);
+    let token = panel_gen.get().wrapping_add(1);
+    panel_gen.set(token);
+    float_panel.remove_css_class("ssdFloatPanelOpen");
+    btn_float.remove_css_class("ssdFloatActive");
+
+    let panel_win = panel_win.clone();
+    let panel_gen = panel_gen.clone();
+    glib::timeout_add_local(Duration::from_millis(PANEL_CLOSE_ANIM_MS), move || {
+        if panel_gen.get() == token {
+            panel_win.set_visible(false);
+        }
+        glib::ControlFlow::Break
+    });
+}
 
 fn forces_csd(app_id: Option<&str>) -> bool {
-    let Some(id) = app_id else { return false; };
-    let Ok(src) = std::fs::read_to_string(PROBE_PATH) else { return false; };
+    let Some(id) = app_id else {
+        return false;
+    };
+    let Ok(src) = std::fs::read_to_string(PROBE_PATH) else {
+        return false;
+    };
     let doc = match infoprober::parse(&src) {
         Ok(d) => d,
         Err(e) => {
@@ -145,14 +176,18 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
     let bar = GtkBox::new(Orientation::Horizontal, 0);
     bar.set_css_classes(&["ssdBar"]);
+    bar.set_halign(gtk4::Align::Start);
+    bar.set_valign(gtk4::Align::Start);
+    bar.set_hexpand(false);
+    bar.set_vexpand(false);
 
     // let hover_btn = make_btn("", &["ssdBtn"]);
 
-    // i am lazy to chnage the button names according to wat tey do 
+    // i am lazy to chnage the button names according to wat tey do
 
     let btn_close = make_btn(" ", &["ssdBtn", "ssdClose"]);
 
-    let btn_min   = make_btn(" ", &["ssdBtn", "ssdMin"]);
+    let btn_min = make_btn(" ", &["ssdBtn", "ssdMin"]);
     btn_min.set_cursor_from_name(Some("grab"));
 
     let btn_float = make_btn(" ", &["ssdBtn", "ssdFloat"]);
@@ -163,6 +198,40 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
     win.set_child(Some(&bar));
 
+    let panel_win = ApplicationWindow::builder()
+        .application(app)
+        .title("cosSSDFloatPanel")
+        .build();
+
+    panel_win.init_layer_shell();
+    panel_win.set_namespace(Some("shell-side-decorations-float"));
+    panel_win.set_layer(Layer::Top);
+    panel_win.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
+    panel_win.remove_css_class("background");
+    panel_win.set_anchor(Edge::Top, true);
+    panel_win.set_anchor(Edge::Left, true);
+    // panel_win.set_exclusive_zone(0);
+
+    let float_panel = GtkBox::new(Orientation::Vertical, 0);
+    float_panel.set_css_classes(&["ssdFloatPanel"]);
+    float_panel.set_halign(gtk4::Align::Start);
+    float_panel.set_valign(gtk4::Align::Start);
+    float_panel.set_size_request(220, 160);
+
+    let panel_header = GtkBox::new(Orientation::Horizontal, 0);
+    panel_header.set_css_classes(&["ssdFloatHeader"]);
+
+    let panel_body = GtkBox::new(Orientation::Vertical, 0);
+    panel_body.set_css_classes(&["ssdFloatBody"]);
+    panel_body.set_vexpand(true);
+    panel_body.set_hexpand(true);
+
+    float_panel.append(&panel_header);
+    float_panel.append(&panel_body);
+
+    panel_win.set_child(Some(&float_panel));
+    panel_win.set_visible(false);
+
     btn_close.connect_clicked(|_| {
         niri_action(Action::CloseWindow { id: None });
     });
@@ -172,7 +241,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
     hideges.set_button(3);
 
     let barry = win.clone();
-    hideges.connect_pressed( move |_,_,_,_|{
+    hideges.connect_pressed(move |_, _, _, _| {
         barry.set_visible(false);
         let barry = barry.clone();
         glib::timeout_add_local(Duration::from_secs(2), move || {
@@ -183,9 +252,39 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
     bar.add_controller(hideges);
 
-    btn_float.connect_clicked(|_| {
-        niri_action(Action::FullscreenWindow { id: None });
-    });
+    let panel_open = Rc::new(Cell::new(false));
+    let panel_gen: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+
+    {
+        let float_panel = float_panel.clone();
+        let panel_win_c = panel_win.clone();
+        let win_c = win.clone();
+        let btn_float_c = btn_float.clone();
+        let panel_open = panel_open.clone();
+        let panel_gen = panel_gen.clone();
+        btn_float.connect_clicked(move |_| {
+            if panel_open.get() {
+                close_panel(
+                    &float_panel,
+                    &panel_win_c,
+                    &btn_float_c,
+                    &panel_open,
+                    &panel_gen,
+                );
+                return;
+            }
+            panel_gen.set(panel_gen.get().wrapping_add(1));
+            panel_open.set(true);
+            let top = win_c.margin(Edge::Top) - 8;
+            let left = win_c.margin(Edge::Left) - 8;
+            panel_win_c.set_margin(Edge::Top, top);
+            panel_win_c.set_margin(Edge::Left, left);
+            float_panel.remove_css_class("ssdFloatPanelOpen");
+            panel_win_c.set_visible(true);
+            float_panel.add_css_class("ssdFloatPanelOpen");
+            btn_float_c.add_css_class("ssdFloatActive");
+        });
+    }
 
     let timendate = GtkBox::new(Orientation::Horizontal, 5);
     timendate.set_hexpand(true);
@@ -208,7 +307,6 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
     win.set_visible(false);
 
- 
     let latest_geo: Rc<RefCell<Option<FocusedGeo>>> = Rc::new(RefCell::new(None));
     let current_monitor_rc: Rc<RefCell<Option<gdk::Monitor>>> = Rc::new(RefCell::new(None));
 
@@ -220,9 +318,9 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
         let win_weak = win.downgrade();
         let ghost_win_weak = ghost_win.downgrade();
         let side_win_weak = side_win.downgrade();
+        let panel_win_weak = panel_win.downgrade();
         let latest_geo = latest_geo.clone();
         let win_margin_rc = win_margin_rc.clone();
-
 
         let drag_origin: Rc<RefCell<Option<(i32, i32)>>> = Rc::new(RefCell::new(None));
         let dragging: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
@@ -232,7 +330,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
         let ghost_drag_monitor: Rc<RefCell<Option<gdk::Monitor>>> = Rc::new(RefCell::new(None));
 
         let drag = GestureDrag::new();
-        
+
         drag.connect_drag_begin({
             let latest_geo = latest_geo.clone();
             let win_margin_rc = win_margin_rc.clone();
@@ -257,21 +355,15 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                 *drag_origin.borrow_mut() = Some(*win_margin_rc.borrow());
                 *dragging.borrow_mut() = false;
 
-                *drag_start_mon_geo.borrow_mut() = current_monitor_rc
-                    .borrow()
-                    .as_ref()
-                    .map(|m| {
-                        let g = m.geometry();
-                        (g.x(), g.y())
-                    });
+                *drag_start_mon_geo.borrow_mut() = current_monitor_rc.borrow().as_ref().map(|m| {
+                    let g = m.geometry();
+                    (g.x(), g.y())
+                });
                 *ghost_drag_monitor.borrow_mut() = current_monitor_rc.borrow().clone();
 
-                
                 if let Some(native) = btn_min_inner.native() {
                     if let Some(surface) = native.surface() {
-                        surface.set_cursor(
-                            gdk::Cursor::from_name("none", None).as_ref()
-                        );
+                        surface.set_cursor(gdk::Cursor::from_name("none", None).as_ref());
                     }
                 }
             }
@@ -281,6 +373,8 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
             let win_weak = win_weak.clone();
             let side_win_weak = side_win_weak.clone();
             let ghost_win_weak = ghost_win_weak.clone();
+            let panel_win_weak = panel_win_weak.clone();
+            let panel_open = panel_open.clone();
             let latest_geo = latest_geo.clone();
             let drag_origin = drag_origin.clone();
             let dragging = dragging.clone();
@@ -293,7 +387,9 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                 let Some((mon_x0, mon_y0)) = *drag_start_mon_geo.borrow() else {
                     return;
                 };
-                let Some(win) = win_weak.upgrade() else { return; };
+                let Some(win) = win_weak.upgrade() else {
+                    return;
+                };
 
                 let dx = dx.round() as i32;
                 let dy = dy.round() as i32;
@@ -318,6 +414,13 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
                 win.set_margin(Edge::Top, top0 + dy);
                 win.set_margin(Edge::Left, left0 + dx);
+
+                if panel_open.get() {
+                    if let Some(panel) = panel_win_weak.upgrade() {
+                        panel.set_margin(Edge::Top, top0 + dy + win.height());
+                        panel.set_margin(Edge::Left, left0 + dx);
+                    }
+                }
 
                 if let (Some(side), Some(geo)) =
                     (side_win_weak.upgrade(), latest_geo.borrow().as_ref())
@@ -386,9 +489,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                 }
                 if let Some(native) = btn_min_done_inner.native() {
                     if let Some(surface) = native.surface() {
-                        surface.set_cursor(
-                            gdk::Cursor::from_name("default", None).as_ref()
-                        );
+                        surface.set_cursor(gdk::Cursor::from_name("default", None).as_ref());
                     }
                 }
                 if let Some(win) = win_weak.upgrade() {
@@ -465,9 +566,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                 *resize_start.borrow_mut() = latest_geo.borrow().clone();
                 if let Some(native) = side_btn_in.native() {
                     if let Some(surface) = native.surface() {
-                        surface.set_cursor(
-                            gdk::Cursor::from_name("none", None).as_ref()
-                        );
+                        surface.set_cursor(gdk::Cursor::from_name("none", None).as_ref());
                     }
                 }
             }
@@ -479,8 +578,12 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
             let resizing = resizing.clone();
             let current_monitor_rc = current_monitor_rc.clone();
             move |_gesture, dx, dy| {
-                let Some(geo) = resize_start.borrow().clone() else { return; };
-                let Some(ghost_win) = ghost_win_weak.upgrade() else { return; };
+                let Some(geo) = resize_start.borrow().clone() else {
+                    return;
+                };
+                let Some(ghost_win) = ghost_win_weak.upgrade() else {
+                    return;
+                };
 
                 let dx = dx.round() as i32;
                 let dy = dy.round() as i32;
@@ -534,7 +637,9 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                 if !was_resizing {
                     return;
                 }
-                let Some(geo) = geo else { return; };
+                let Some(geo) = geo else {
+                    return;
+                };
 
                 let (w, h) = resized_dims(&geo, dx.round() as i32, dy.round() as i32);
 
@@ -588,6 +693,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
     let win_weak = win.downgrade();
     let ghost_win_weak = ghost_win.downgrade();
     let side_weak = side_win.downgrade();
+    let panel_win_weak = panel_win.downgrade();
     let bar_for_poll = bar.clone();
     let mut current_output: Option<String> = None;
 
@@ -621,6 +727,20 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
             match ev {
                 SsdEvent::Focused(geo) => {
+                    let focus_changed = latest_geo
+                        .borrow()
+                        .as_ref()
+                        .map(|g| g.id != geo.id)
+                        .unwrap_or(false);
+                    if focus_changed && panel_open.replace(false) {
+                        close_panel(
+                            &float_panel,
+                            &panel_win,
+                            &btn_float,
+                            &panel_open,
+                            &panel_gen,
+                        );
+                    }
                     *latest_geo.borrow_mut() = Some(geo.clone());
 
                     if current_output.as_deref() != Some(&geo.output) {
@@ -631,6 +751,9 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                                     ghost_win.set_monitor(Some(&monitor));
                                 }
                                 side_win.set_monitor(Some(&monitor));
+                                if let Some(panel_win) = panel_win_weak.upgrade() {
+                                    panel_win.set_monitor(Some(&monitor));
+                                }
                                 *current_monitor_rc.borrow_mut() = Some(monitor);
                                 current_output = Some(geo.output.clone());
                             }
@@ -647,7 +770,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                         side_win.set_visible(true);
                         win.set_anchor(Edge::Right, false);
                         bar_for_poll.set_size_request(-1, -1);
-                        win.set_margin(Edge::Top,  geo.y + 4);
+                        win.set_margin(Edge::Top, geo.y + 4);
                         win.set_margin(Edge::Left, geo.x + 4);
                         *win_margin_rc.borrow_mut() = (geo.y, geo.x);
                         if timendate.parent().as_ref() == Some(bar.upcast_ref()) {
@@ -662,7 +785,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                         }
                         win.set_anchor(Edge::Right, true);
                         bar_for_poll.set_size_request(-1, -1);
-                        win.set_margin(Edge::Top,  geo.y);
+                        win.set_margin(Edge::Top, geo.y);
                         win.set_margin(Edge::Left, geo.x);
                         *win_margin_rc.borrow_mut() = (geo.y, geo.x);
 
@@ -679,6 +802,11 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                 }
                 SsdEvent::NoFocus => {
                     *latest_geo.borrow_mut() = None;
+                    panel_open.set(false);
+                    panel_gen.set(panel_gen.get().wrapping_add(1));
+                    float_panel.remove_css_class("ssdFloatPanelOpen");
+                    panel_win.set_visible(false);
+                    btn_float.remove_css_class("ssdFloatActive");
                     win.set_visible(false);
                     side_win.set_visible(false);
                     if let Some(ghost_win) = ghost_win_weak.upgrade() {
@@ -718,8 +846,12 @@ fn ghost_box_set_size(ghost_win: &ApplicationWindow, width: i32, height: i32) {
 }
 
 fn ghost_box_set_icon(ghost_win: &ApplicationWindow, app_id: Option<&str>) {
-    let Some(child) = ghost_win.child() else { return; };
-    let Ok(gbox) = child.downcast::<GtkBox>() else { return; };
+    let Some(child) = ghost_win.child() else {
+        return;
+    };
+    let Ok(gbox) = child.downcast::<GtkBox>() else {
+        return;
+    };
 
     while let Some(c) = gbox.first_child() {
         gbox.remove(&c);
@@ -753,10 +885,7 @@ pub(crate) fn find_monitor_by_connector(connector: &str) -> Option<gdk::Monitor>
     let display = gdk::Display::default()?;
     let monitors = display.monitors();
     for i in 0..monitors.n_items() {
-        let monitor = monitors
-            .item(i)?
-            .downcast::<gdk::Monitor>()
-            .ok()?;
+        let monitor = monitors.item(i)?.downcast::<gdk::Monitor>().ok()?;
         if monitor.connector().as_deref() == Some(connector) {
             return Some(monitor);
         }
@@ -839,7 +968,7 @@ fn query_focused_geo() -> Option<FocusedGeo> {
     let mut sock = Socket::connect().ok()?;
     let w = match sock.send(Request::FocusedWindow) {
         Ok(Ok(Response::FocusedWindow(Some(w)))) => w,
-        Ok(Ok(Response::FocusedWindow(None))) => return None, 
+        Ok(Ok(Response::FocusedWindow(None))) => return None,
         other => {
             eprintln!("[ssd] unexpected FocusedWindow response: {:?}", other);
             return None;
@@ -852,9 +981,10 @@ fn query_focused_geo() -> Option<FocusedGeo> {
 
     let is_floating = w.is_floating;
 
-    let (x, y) = w.layout.tile_pos_in_workspace_view.unwrap_or_else(|| {
-        (0.0, 0.0)
-    });
+    let (x, y) = w
+        .layout
+        .tile_pos_in_workspace_view
+        .unwrap_or_else(|| (0.0, 0.0));
 
     let (xsize, ysize) = w.layout.tile_size;
 
