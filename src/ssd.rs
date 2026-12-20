@@ -1,10 +1,10 @@
 use chrono::Local;
 use gtk4::{
-    ApplicationWindow, Box as GtkBox, Button, GestureDrag, Image, Label, Orientation, gdk, glib,
-    prelude::*,
+    ApplicationWindow, Box as GtkBox, Button, GestureDrag, Image, Label, Orientation, Separator,
+    gdk, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
-use niri_ipc::{Action, PositionChange, Request, Response, SizeChange, socket::Socket};
+use niri_ipc::{Action, PositionChange, Request, Response, SizeChange, Workspace, socket::Socket};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -218,15 +218,20 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
     float_panel.set_valign(gtk4::Align::Start);
     float_panel.set_size_request(220, 160);
 
-    let panel_header = GtkBox::new(Orientation::Horizontal, 0);
-    panel_header.set_css_classes(&["ssdFloatHeader"]);
-
     let panel_body = GtkBox::new(Orientation::Vertical, 0);
     panel_body.set_css_classes(&["ssdFloatBody"]);
     panel_body.set_vexpand(true);
     panel_body.set_hexpand(true);
 
-    float_panel.append(&panel_header);
+    let sides = GtkBox::new(Orientation::Horizontal, 4);
+    sides.set_css_classes(&["ssdSides"]);
+    sides.set_halign(gtk4::Align::Center);
+    sides.set_valign(gtk4::Align::Center);
+    sides.set_vexpand(true);
+    sides.set_visible(true);
+
+    panel_body.append(&sides);
+
     float_panel.append(&panel_body);
 
     panel_win.set_child(Some(&float_panel));
@@ -254,6 +259,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
     let panel_open = Rc::new(Cell::new(false));
     let panel_gen: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+    let sides_dirty = Rc::new(Cell::new(true));
 
     {
         let float_panel = float_panel.clone();
@@ -262,6 +268,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
         let btn_float_c = btn_float.clone();
         let panel_open = panel_open.clone();
         let panel_gen = panel_gen.clone();
+        let sides_dirty = sides_dirty.clone();
         btn_float.connect_clicked(move |_| {
             if panel_open.get() {
                 close_panel(
@@ -275,6 +282,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
             }
             panel_gen.set(panel_gen.get().wrapping_add(1));
             panel_open.set(true);
+            sides_dirty.set(true);
             let top = win_c.margin(Edge::Top) - 8;
             let left = win_c.margin(Edge::Left) - 8;
             panel_win_c.set_margin(Edge::Top, top);
@@ -695,7 +703,10 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
     let side_weak = side_win.downgrade();
     let panel_win_weak = panel_win.downgrade();
     let bar_for_poll = bar.clone();
+    let sides_for_poll = sides.clone();
     let mut current_output: Option<String> = None;
+    let mut sides_output: Option<String> = None;
+    let sides_dirty_for_poll = sides_dirty.clone();
 
     gtk4::glib::timeout_add_local(Duration::from_millis(16), move || {
         let Some(win) = win_weak.upgrade() else {
@@ -742,6 +753,11 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                         );
                     }
                     *latest_geo.borrow_mut() = Some(geo.clone());
+
+                    if sides_output.as_deref() != Some(&geo.output) || panel_open.get() {
+                        sides_output = Some(geo.output.clone());
+                        rebuild_sides(&sides_for_poll, &geo.output);
+                    }
 
                     if current_output.as_deref() != Some(&geo.output) {
                         match find_monitor_by_connector(&geo.output) {
@@ -816,6 +832,14 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
             }
         }
 
+        if sides_dirty_for_poll.replace(false) {
+            let geo = latest_geo.borrow().clone();
+            if let Some(geo) = geo {
+                sides_output = Some(geo.output.clone());
+                rebuild_sides(&sides_for_poll, &geo.output);
+            }
+        }
+
         gtk4::glib::ControlFlow::Continue
     });
 }
@@ -866,6 +890,257 @@ fn ghost_box_set_icon(ghost_win: &ApplicationWindow, app_id: Option<&str>) {
     image.set_vexpand(true);
     image.set_css_classes(&["ssdDragGhostIcon"]);
     gbox.append(&image);
+}
+
+const ICON_DIR: &str = "/var/lib/cynager/icons";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MonDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone)]
+struct MonitorMove {
+    output: String,
+    dir: MonDir,
+}
+
+/// Enabled outputs and their logical rectangles, from niri.
+fn query_monitor_layout() -> Vec<(String, (i32, i32, u32, u32))> {
+    let Ok(mut sock) = Socket::connect() else {
+        return Vec::new();
+    };
+    let Ok(Ok(Response::Outputs(outputs))) = sock.send(Request::Outputs) else {
+        return Vec::new();
+    };
+    outputs
+        .iter()
+        .filter_map(|(name, out)| {
+            let l = out.logical.as_ref()?;
+            Some((name.clone(), (l.x, l.y, l.width, l.height)))
+        })
+        .collect()
+}
+
+/// One nearest monitor per direction, relative to `current_output`.
+fn monitor_moves(
+    layout: &[(String, (i32, i32, u32, u32))],
+    current_output: &str,
+) -> Vec<MonitorMove> {
+    let Some(cur) = layout
+        .iter()
+        .find(|(n, _)| n == current_output)
+        .map(|(_, r)| *r)
+    else {
+        return Vec::new();
+    };
+    let (cx, cy, cw, ch) = (cur.0, cur.1, cur.2 as i32, cur.3 as i32);
+    let cxc = cx + cw / 2;
+    let cyc = cy + ch / 2;
+
+    let mut best: Vec<Option<(u64, MonitorMove)>> = vec![None, None, None, None];
+
+    for (name, (x, y, w, h)) in layout {
+        if name == current_output {
+            continue;
+        }
+        let (x, y, w, h) = (*x, *y, *w as i32, *h as i32);
+        let overlap_y = y < cy + ch && y + h > cy;
+        let overlap_x = x < cx + cw && x + w > cx;
+
+        let dir = if overlap_y && x + w <= cx {
+            MonDir::Left
+        } else if overlap_y && x >= cx + cw {
+            MonDir::Right
+        } else if overlap_x && y + h <= cy {
+            MonDir::Up
+        } else if overlap_x && y >= cy + ch {
+            MonDir::Down
+        } else {
+            let dx = (x + w / 2) - cxc;
+            let dy = (y + h / 2) - cyc;
+            if dx.abs() >= dy.abs() {
+                if dx < 0 { MonDir::Left } else { MonDir::Right }
+            } else if dy < 0 {
+                MonDir::Up
+            } else {
+                MonDir::Down
+            }
+        };
+
+        let dx = (x + w / 2 - cxc) as i64;
+        let dy = (y + h / 2 - cyc) as i64;
+        let dist = (dx * dx + dy * dy) as u64;
+        let idx = match dir {
+            MonDir::Left => 0,
+            MonDir::Right => 1,
+            MonDir::Up => 2,
+            MonDir::Down => 3,
+        };
+        if best[idx].as_ref().is_none_or(|(d, _)| dist < *d) {
+            best[idx] = Some((
+                dist,
+                MonitorMove {
+                    output: name.clone(),
+                    dir,
+                },
+            ));
+        }
+    }
+
+    [0usize, 2, 3, 1]
+        .into_iter()
+        .filter_map(|i| best[i].take().map(|(_, m)| m))
+        .collect()
+}
+
+fn dir_name(dir: MonDir) -> &'static str {
+    match dir {
+        MonDir::Left => "left",
+        MonDir::Right => "right",
+        MonDir::Up => "up",
+        MonDir::Down => "down",
+    }
+}
+
+fn monitor_move_btn(dir: MonDir, target: Option<&str>) -> Button {
+    let icon_name = match dir {
+        MonDir::Left => "caret-left",
+        MonDir::Right => "caret-right",
+        MonDir::Up => "caret-up",
+        MonDir::Down => "caret-down",
+    };
+    let icon = Image::from_file(format!("{ICON_DIR}/{icon_name}-solid-full.svg"));
+    icon.set_pixel_size(42);
+
+    let b = make_btn("", &["winctrlpnlBtn"]);
+    b.set_child(Some(&icon));
+    b.set_size_request(26, 22);
+
+    match target {
+        Some(output) => {
+            b.set_tooltip_text(Some(&format!("Move to {output}")));
+            let output = output.to_string();
+            b.connect_clicked(move |_| {
+                niri_action(Action::MoveWindowToMonitor {
+                    id: None,
+                    output: output.clone(),
+                });
+            });
+        }
+        None => {
+            b.set_sensitive(false);
+            b.set_opacity(0.25);
+            b.set_tooltip_text(Some(&format!("No monitor to the {}", dir_name(dir))));
+        }
+    }
+    b
+}
+
+/// (active index, lowest index, highest index) of the workspaces on `output`.
+fn workspace_bounds(output: &str) -> Option<(u8, u8, u8)> {
+    let mut sock = Socket::connect().ok()?;
+    let Ok(Ok(Response::Workspaces(ws))) = sock.send(Request::Workspaces) else {
+        return None;
+    };
+    let on_output: Vec<&Workspace> = ws
+        .iter()
+        .filter(|w| w.output.as_deref() == Some(output))
+        .collect();
+    let active = on_output.iter().find(|w| w.is_active)?.idx;
+    let min = on_output.iter().map(|w| w.idx).min()?;
+    let max = on_output.iter().map(|w| w.idx).max()?;
+    Some((active, min, max))
+}
+
+fn workspace_move_btn(up: bool, enabled: bool) -> Button {
+    let icon_name = if up { "caret-up" } else { "caret-down" };
+    let icon = Image::from_file(format!("{ICON_DIR}/{icon_name}-solid-full.svg"));
+    icon.set_pixel_size(42);
+
+    let b = make_btn("", &["winctrlpnlBtn"]);
+    b.set_child(Some(&icon));
+    b.set_size_request(26, 22);
+
+    if enabled {
+        b.set_tooltip_text(Some(if up {
+            "Move window to workspace above"
+        } else {
+            "Move window to workspace below"
+        }));
+        b.connect_clicked(move |_| {
+            niri_action(if up {
+                Action::MoveWindowToWorkspaceUp { focus: true }
+            } else {
+                Action::MoveWindowToWorkspaceDown { focus: true }
+            });
+        });
+    } else {
+        b.set_sensitive(false);
+        b.set_opacity(0.25);
+        b.set_tooltip_text(Some(if up {
+            "No workspace above"
+        } else {
+            "No workspace below"
+        }));
+    }
+    b
+}
+
+fn rebuild_sides(sides: &GtkBox, current_output: &str) {
+    while let Some(c) = sides.first_child() {
+        sides.remove(&c);
+    }
+
+    let layout = query_monitor_layout();
+
+    sides.set_orientation(Orientation::Horizontal);
+
+    if layout.len() > 1 {
+        let moves = monitor_moves(&layout, current_output);
+
+        let grid = gtk4::Grid::new();
+        grid.set_row_spacing(0);
+        grid.set_column_spacing(0);
+        grid.set_halign(gtk4::Align::Center);
+        grid.set_valign(gtk4::Align::Center);
+
+        for dir in [MonDir::Up, MonDir::Left, MonDir::Right, MonDir::Down] {
+            let target = moves
+                .iter()
+                .find(|m| m.dir == dir)
+                .map(|m| m.output.as_str());
+            let b = monitor_move_btn(dir, target);
+            match dir {
+                MonDir::Up => grid.attach(&b, 1, 0, 1, 1),
+                MonDir::Left => grid.attach(&b, 0, 1, 1, 1),
+                MonDir::Right => grid.attach(&b, 2, 1, 1, 1),
+                MonDir::Down => grid.attach(&b, 1, 2, 1, 1),
+            }
+        }
+
+        sides.append(&grid);
+
+        let sep = Separator::new(Orientation::Vertical);
+        sep.set_opacity(0.3);
+        sep.set_css_classes(&["ssdSidesSep"]);
+        sides.append(&sep);
+    }
+
+    let bounds = workspace_bounds(current_output);
+    let can_up = bounds.is_none_or(|(active, min, _)| active > min);
+
+    let ws_box = GtkBox::new(Orientation::Vertical, 0);
+    ws_box.set_css_classes(&["ssdWsUpDown"]);
+    ws_box.set_valign(gtk4::Align::Center);
+    ws_box.append(&workspace_move_btn(true, can_up));
+    ws_box.append(&workspace_move_btn(false, true));
+    sides.append(&ws_box);
+
+    sides.set_visible(true);
 }
 
 pub(crate) fn monitor_at_point(x: i32, y: i32) -> Option<gdk::Monitor> {
