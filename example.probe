@@ -1,0 +1,24 @@
+:office
+    chromium :{
+        exec :chromium
+        focus :false //tiled state is equal to focus :true
+        monitor :eDP-1
+        pos :307x218
+        size :1075x525
+        workspace :2 //workspace ID
+        col : //column if required when in tiled to retain the tiled position
+    }
+    zen :{
+        exec :/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch-script.sh --file-forwarding app.zen_browser.zen @@u %u @@
+        focus :false
+        monitor :DP-2
+        pos :1307x180
+        size :1075x525
+        workspace :1
+        col :<somthing>
+    }
+:end
+
+:someother_layout_name
+    //apps
+:end

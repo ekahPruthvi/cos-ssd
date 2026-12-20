@@ -5,6 +5,7 @@ use std::{env, process::exit};
 mod ssd;
 mod card;
 mod minicardstat;
+mod snapshot;
 
 const APP_ID: &str = "ekah.scu.cosssd";
 const BIN_PATH: &str = "/usr/bin/cos-ssd";

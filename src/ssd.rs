@@ -1,4 +1,5 @@
 use chrono::Local;
+use gtk4::Orientation::Horizontal;
 use gtk4::{
     ApplicationWindow, Box as GtkBox, Button, GestureDrag, Image, Label, Orientation, Separator,
     gdk, glib, prelude::*,
@@ -212,11 +213,15 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
     panel_win.set_anchor(Edge::Left, true);
     // panel_win.set_exclusive_zone(0);
 
-    let float_panel = GtkBox::new(Orientation::Vertical, 0);
+    let float_panel = GtkBox::new(Orientation::Horizontal, 0);
     float_panel.set_css_classes(&["ssdFloatPanel"]);
     float_panel.set_halign(gtk4::Align::Start);
     float_panel.set_valign(gtk4::Align::Start);
     float_panel.set_size_request(220, 160);
+
+    // let panel_header = GtkBox::new(Orientation::Horizontal, 0);
+    // panel_header.set_css_classes(&["ssdFloatHeader"]);
+    // panel_header.append(&btn_save_layout);
 
     let panel_body = GtkBox::new(Orientation::Vertical, 0);
     panel_body.set_css_classes(&["ssdFloatBody"]);
@@ -233,6 +238,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
     panel_body.append(&sides);
 
     float_panel.append(&panel_body);
+    // float_panel.append(&panel_header);
 
     panel_win.set_child(Some(&float_panel));
     panel_win.set_visible(false);
@@ -704,6 +710,8 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
     let panel_win_weak = panel_win.downgrade();
     let bar_for_poll = bar.clone();
     let sides_for_poll = sides.clone();
+    let app_for_poll = app.clone();
+    let current_monitor_for_poll = current_monitor_rc.clone();
     let mut current_output: Option<String> = None;
     let mut sides_output: Option<String> = None;
     let sides_dirty_for_poll = sides_dirty.clone();
@@ -756,7 +764,12 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
                     if sides_output.as_deref() != Some(&geo.output) || panel_open.get() {
                         sides_output = Some(geo.output.clone());
-                        rebuild_sides(&sides_for_poll, &geo.output);
+                        rebuild_sides(
+                            &sides_for_poll,
+                            &geo.output,
+                            &app_for_poll,
+                            current_monitor_for_poll.borrow().clone(),
+                        );
                     }
 
                     if current_output.as_deref() != Some(&geo.output) {
@@ -836,7 +849,12 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
             let geo = latest_geo.borrow().clone();
             if let Some(geo) = geo {
                 sides_output = Some(geo.output.clone());
-                rebuild_sides(&sides_for_poll, &geo.output);
+                rebuild_sides(
+                    &sides_for_poll,
+                    &geo.output,
+                    &app_for_poll,
+                    current_monitor_for_poll.borrow().clone(),
+                );
             }
         }
 
@@ -1090,7 +1108,12 @@ fn workspace_move_btn(up: bool, enabled: bool) -> Button {
     b
 }
 
-fn rebuild_sides(sides: &GtkBox, current_output: &str) {
+fn rebuild_sides(
+    sides: &GtkBox,
+    current_output: &str,
+    app: &gtk4::Application,
+    monitor: Option<gdk::Monitor>,
+) {
     while let Some(c) = sides.first_child() {
         sides.remove(&c);
     }
@@ -1133,11 +1156,36 @@ fn rebuild_sides(sides: &GtkBox, current_output: &str) {
     let bounds = workspace_bounds(current_output);
     let can_up = bounds.is_none_or(|(active, min, _)| active > min);
 
+    let btn_save_layout = make_btn("", &["winctrlpnlBtn", "savectrlpnlbtn"]);
+    let saveicon = Image::from_file(format!("/var/lib/cynager/icons/savesnap.svg"));
+    saveicon.set_pixel_size(16);
+    btn_save_layout.set_child(Some(&saveicon));
+    btn_save_layout.set_hexpand(true);
+    btn_save_layout.set_halign(gtk4::Align::Center);
+    btn_save_layout.set_margin_top(10);
+    btn_save_layout.set_tooltip_text(Some("Save desktop layout"));
+    btn_save_layout.set_cursor_from_name(Some("pointer"));
+
+    {
+        let app = app.clone();
+        let monitor = monitor.clone();
+        btn_save_layout.connect_clicked(move |_| {
+            crate::snapshot::open_save_dialog(&app, monitor.clone());
+        });
+    }
+
     let ws_box = GtkBox::new(Orientation::Vertical, 0);
     ws_box.set_css_classes(&["ssdWsUpDown"]);
     ws_box.set_valign(gtk4::Align::Center);
     ws_box.append(&workspace_move_btn(true, can_up));
     ws_box.append(&workspace_move_btn(false, true));
+    ws_box.append(
+        &Separator::builder()
+            .orientation(Horizontal)
+            .opacity(0.6)
+            .build(),
+    );
+    ws_box.append(&btn_save_layout);
     sides.append(&ws_box);
 
     sides.set_visible(true);
