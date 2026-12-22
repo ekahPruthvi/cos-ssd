@@ -1,16 +1,16 @@
+use cyri_ipc::{Action, PositionChange, Request, Response, SizeChange, socket::Socket};
 use gtk4::{
-    gdk, glib, prelude::*, ApplicationWindow, Box as GtkBox, Button, GestureDrag, Image,
-    Orientation, Overlay,
+    ApplicationWindow, Box as GtkBox, Button, GestureDrag, Image, Orientation, Overlay, gdk, glib,
+    prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use niri_ipc::{socket::Socket, Action, PositionChange, Request, Response, SizeChange};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::ssd::{find_monitor_by_connector, monitor_at_point, niri_action};
+use crate::ssd::{cyri_action, find_monitor_by_connector, monitor_at_point};
 
 const GHOST_OFF: i32 = -1;
 const CARD_DRAG_THRESHOLD: i32 = 4;
@@ -151,8 +151,12 @@ pub fn spawn_card(app: &gtk4::Application, spec: CardSpec) {
         let win_weak = win.downgrade();
         let size = size.clone();
         move |_, dx, dy| {
-            let Some((bx, by)) = base.get() else { return; };
-            let Some(win) = win_weak.upgrade() else { return; };
+            let Some((bx, by)) = base.get() else {
+                return;
+            };
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
             // the card may have grown to fit an app that can't shrink that far
             let (cw, ch) = size.get();
             let (dx, dy) = (dx.round() as i32, dy.round() as i32);
@@ -210,10 +214,14 @@ pub fn spawn_card(app: &gtk4::Application, spec: CardSpec) {
             if !moved.replace(false) {
                 return;
             }
-            let Some((bx, by)) = start else { return; };
+            let Some((bx, by)) = start else {
+                return;
+            };
 
             let p = pos.borrow();
-            let Some(mon) = p.mon.as_ref() else { return; };
+            let Some(mon) = p.mon.as_ref() else {
+                return;
+            };
             let g = mon.geometry();
             let end_conn = mon.connector().map(|c| c.to_string());
 
@@ -224,11 +232,11 @@ pub fn spawn_card(app: &gtk4::Application, spec: CardSpec) {
 
             if crossed {
                 let c = end_conn.unwrap();
-                niri_action(Action::MoveWindowToMonitor {
+                cyri_action(Action::MoveWindowToMonitor {
                     id: Some(id),
                     output: c.clone(),
                 });
-                niri_action(Action::MoveFloatingWindow {
+                cyri_action(Action::MoveFloatingWindow {
                     id: Some(id),
                     x: PositionChange::SetFixed((p.left + GHOST_OFF) as f64),
                     y: PositionChange::SetFixed((p.top + GHOST_OFF) as f64),
@@ -238,7 +246,7 @@ pub fn spawn_card(app: &gtk4::Application, spec: CardSpec) {
                 let (ax, ay) = (g.x() + p.left, g.y() + p.top);
                 let (ddx, ddy) = (ax - bx, ay - by);
                 if ddx != 0 || ddy != 0 {
-                    niri_action(Action::MoveFloatingWindow {
+                    cyri_action(Action::MoveFloatingWindow {
                         id: Some(id),
                         x: PositionChange::AdjustFixed(ddx as f64),
                         y: PositionChange::AdjustFixed(ddy as f64),
@@ -250,35 +258,26 @@ pub fn spawn_card(app: &gtk4::Application, spec: CardSpec) {
 
     root.add_controller(drag);
 
-    niri_action(Action::SetWindowWidth {
+    cyri_action(Action::SetWindowWidth {
         id: Some(id),
         change: SizeChange::SetFixed(cw),
     });
-    niri_action(Action::SetWindowHeight {
+    cyri_action(Action::SetWindowHeight {
         id: Some(id),
         change: SizeChange::SetFixed(ch),
     });
 
-    // Some apps can't shrink that far. Once niri has applied the size, grow the
+    // Some apps can't shrink that far. Once cyri has applied the size, grow the
     // card to the window's real size so no part of the app sticks out.
     fit_card_to_window(id, size.clone(), win.downgrade(), root.clone());
 
     win.set_visible(true);
 
-    CARDS.with(|c| {
-        c.borrow_mut().insert(
-            id,
-            CardHandle {
-                win,
-                spec,
-                output,
-            },
-        )
-    });
+    CARDS.with(|c| c.borrow_mut().insert(id, CardHandle { win, spec, output }));
     publish_minimized();
 }
 
-/// Polls niri until the window's size settles after being shrunk, then makes the
+/// Polls cyri until the window's size settles after being shrunk, then makes the
 /// card exactly that size (apps with a minimum size end up bigger than requested).
 fn fit_card_to_window(
     id: u64,
@@ -292,9 +291,15 @@ fn fit_card_to_window(
         let mut last: Option<(i32, i32)> = None;
         for _ in 0..15 {
             std::thread::sleep(Duration::from_millis(120));
-            let Ok(mut sock) = Socket::connect() else { continue; };
-            let Ok(Ok(Response::Windows(ws))) = sock.send(Request::Windows) else { continue; };
-            let Some(w) = ws.into_iter().find(|w| w.id == id) else { return; };
+            let Ok(mut sock) = Socket::connect() else {
+                continue;
+            };
+            let Ok(Ok(Response::Windows(ws))) = sock.send(Request::Windows) else {
+                continue;
+            };
+            let Some(w) = ws.into_iter().find(|w| w.id == id) else {
+                return;
+            };
             let (sw, sh) = w.layout.tile_size;
             let cur = (sw.round() as i32, sh.round() as i32);
             // two identical samples in a row = the client has committed its size
@@ -308,21 +313,19 @@ fn fit_card_to_window(
         }
     });
 
-    glib::timeout_add_local(Duration::from_millis(60), move || {
-        match rx.try_recv() {
-            Ok((w, h)) => {
-                if is_card(id) && w > 0 && h > 0 && (w, h) != size.get() {
-                    size.set((w, h));
-                    root.set_size_request(w, h);
-                    if let Some(win) = win.upgrade() {
-                        win.set_default_size(w, h);
-                    }
+    glib::timeout_add_local(Duration::from_millis(60), move || match rx.try_recv() {
+        Ok((w, h)) => {
+            if is_card(id) && w > 0 && h > 0 && (w, h) != size.get() {
+                size.set((w, h));
+                root.set_size_request(w, h);
+                if let Some(win) = win.upgrade() {
+                    win.set_default_size(w, h);
                 }
-                glib::ControlFlow::Break
             }
-            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            glib::ControlFlow::Break
         }
+        Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
     });
 }
 
@@ -355,28 +358,28 @@ pub fn restore_card(id: u64) {
 
     let s = &h.spec;
     if *h.output.borrow() != s.output {
-        niri_action(Action::MoveWindowToMonitor {
+        cyri_action(Action::MoveWindowToMonitor {
             id: Some(id),
             output: s.output.clone(),
         });
     }
-    niri_action(Action::SetWindowWidth {
+    cyri_action(Action::SetWindowWidth {
         id: Some(id),
         change: SizeChange::SetFixed(s.prev_w),
     });
-    niri_action(Action::SetWindowHeight {
+    cyri_action(Action::SetWindowHeight {
         id: Some(id),
         change: SizeChange::SetFixed(s.prev_h),
     });
-    niri_action(Action::MoveFloatingWindow {
+    cyri_action(Action::MoveFloatingWindow {
         id: Some(id),
         x: PositionChange::SetFixed(s.prev_x as f64),
         y: PositionChange::SetFixed(s.prev_y as f64),
     });
-    niri_action(Action::FocusWindow { id });
+    cyri_action(Action::FocusWindow { id });
 }
 
-/// Restore cards by niri window id (if `target` is a number) or by app_id
+/// Restore cards by cyri window id (if `target` is a number) or by app_id
 /// (case-insensitive, every card of that app). Returns how many were restored.
 pub fn maximize_target(target: &str) -> usize {
     let by_id: Option<u64> = target.parse().ok();
@@ -406,12 +409,16 @@ fn ensure_watchdog() {
         return;
     }
     let (tx, rx) = mpsc::channel::<Vec<u64>>();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(1));
-        let Ok(mut sock) = Socket::connect() else { continue; };
-        if let Ok(Ok(Response::Windows(ws))) = sock.send(Request::Windows) {
-            if tx.send(ws.iter().map(|w| w.id).collect()).is_err() {
-                return;
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let Ok(mut sock) = Socket::connect() else {
+                continue;
+            };
+            if let Ok(Ok(Response::Windows(ws))) = sock.send(Request::Windows) {
+                if tx.send(ws.iter().map(|w| w.id).collect()).is_err() {
+                    return;
+                }
             }
         }
     });

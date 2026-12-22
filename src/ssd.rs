@@ -1,11 +1,11 @@
 use chrono::Local;
+use cyri_ipc::{Action, PositionChange, Request, Response, SizeChange, Workspace, socket::Socket};
 use gtk4::Orientation::Horizontal;
 use gtk4::{
     ApplicationWindow, Box as GtkBox, Button, GestureDrag, Image, Label, Orientation, Separator,
     gdk, glib, prelude::*,
 };
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
-use niri_ipc::{Action, PositionChange, Request, Response, SizeChange, Workspace, socket::Socket};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -206,7 +206,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
     panel_win.init_layer_shell();
     panel_win.set_namespace(Some("shell-side-decorations-float"));
-    panel_win.set_layer(Layer::Top);
+    panel_win.set_layer(Layer::Overlay);
     panel_win.set_keyboard_mode(gtk4_layer_shell::KeyboardMode::None);
     panel_win.remove_css_class("background");
     panel_win.set_anchor(Edge::Top, true);
@@ -244,7 +244,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
     panel_win.set_visible(false);
 
     btn_close.connect_clicked(|_| {
-        niri_action(Action::CloseWindow { id: None });
+        cyri_action(Action::CloseWindow { id: None });
     });
 
     let hideges = gtk4::GestureClick::new();
@@ -326,7 +326,7 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
 
     let win_margin_rc: Rc<RefCell<(i32, i32)>> = Rc::new(RefCell::new((0, 0)));
 
-    std::thread::spawn(move || niri_event_loop(tx));
+    std::thread::spawn(move || cyri_event_loop(tx));
 
     {
         let win_weak = win.downgrade();
@@ -536,19 +536,19 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                         let mon_geo = monitor.geometry();
 
                         if let Some(output) = monitor.connector() {
-                            niri_action(Action::MoveWindowToMonitor {
+                            cyri_action(Action::MoveWindowToMonitor {
                                 id: None,
                                 output: output.to_string(),
                             });
                         }
-                        niri_action(Action::MoveFloatingWindow {
+                        cyri_action(Action::MoveFloatingWindow {
                             id: None,
                             x: PositionChange::SetFixed((abs_left - mon_geo.x()) as f64),
                             y: PositionChange::SetFixed((abs_top - mon_geo.y()) as f64),
                         });
                     }
                 } else {
-                    niri_action(Action::MoveFloatingWindow {
+                    cyri_action(Action::MoveFloatingWindow {
                         id: None,
                         x: PositionChange::AdjustFixed(dx as f64),
                         y: PositionChange::AdjustFixed(dy as f64),
@@ -679,20 +679,20 @@ pub fn spawn_shelly_side_decorations(app: &gtk4::Application) {
                 let dh = h - geo.ysize;
 
                 if dw != 0 {
-                    niri_action(Action::SetWindowWidth {
+                    cyri_action(Action::SetWindowWidth {
                         id: None,
                         change: SizeChange::AdjustFixed(dw),
                     });
                 }
                 if dh != 0 {
-                    niri_action(Action::SetWindowHeight {
+                    cyri_action(Action::SetWindowHeight {
                         id: None,
                         change: SizeChange::AdjustFixed(dh),
                     });
                 }
 
                 if dw != 0 || dh != 0 {
-                    niri_action(Action::MoveFloatingWindow {
+                    cyri_action(Action::MoveFloatingWindow {
                         id: None,
                         x: PositionChange::AdjustFixed(-(dw as f64) / 2.0),
                         y: PositionChange::AdjustFixed(-(dh as f64) / 2.0),
@@ -926,7 +926,7 @@ struct MonitorMove {
     dir: MonDir,
 }
 
-/// Enabled outputs and their logical rectangles, from niri.
+/// Enabled outputs and their logical rectangles, from cyri.
 fn query_monitor_layout() -> Vec<(String, (i32, i32, u32, u32))> {
     let Ok(mut sock) = Socket::connect() else {
         return Vec::new();
@@ -1043,7 +1043,7 @@ fn monitor_move_btn(dir: MonDir, target: Option<&str>) -> Button {
             b.set_tooltip_text(Some(&format!("Move to {output}")));
             let output = output.to_string();
             b.connect_clicked(move |_| {
-                niri_action(Action::MoveWindowToMonitor {
+                cyri_action(Action::MoveWindowToMonitor {
                     id: None,
                     output: output.clone(),
                 });
@@ -1090,7 +1090,7 @@ fn workspace_move_btn(up: bool, enabled: bool) -> Button {
             "Move window to workspace below"
         }));
         b.connect_clicked(move |_| {
-            niri_action(if up {
+            cyri_action(if up {
                 Action::MoveWindowToWorkspaceUp { focus: true }
             } else {
                 Action::MoveWindowToWorkspaceDown { focus: true }
@@ -1222,13 +1222,13 @@ fn make_btn(label: &str, classes: &[&str]) -> Button {
     b
 }
 
-pub(crate) fn niri_action(action: Action) {
+pub(crate) fn cyri_action(action: Action) {
     if let Ok(mut sock) = Socket::connect() {
         let _ = sock.send(Request::Action(action));
     }
 }
 
-fn niri_event_loop(tx: mpsc::Sender<SsdEvent>) {
+fn cyri_event_loop(tx: mpsc::Sender<SsdEvent>) {
     let (poke_tx, poke_rx) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         while poke_rx.recv().is_ok() {
@@ -1242,13 +1242,13 @@ fn niri_event_loop(tx: mpsc::Sender<SsdEvent>) {
 
     loop {
         let Ok(mut sock) = Socket::connect() else {
-            eprintln!("[ssd] failed to connect to niri socket, retrying");
+            eprintln!("[ssd] failed to connect to cyri socket, retrying");
             std::thread::sleep(Duration::from_secs(1));
             continue;
         };
 
         let Ok(Ok(Response::Handled)) = sock.send(Request::EventStream) else {
-            eprintln!("[ssd] niri rejected EventStream, retrying");
+            eprintln!("[ssd] cyri rejected EventStream, retrying");
             std::thread::sleep(Duration::from_secs(1));
             continue;
         };

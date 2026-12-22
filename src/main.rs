@@ -1,11 +1,11 @@
-use gtk4::{gdk::Display, gio::File, prelude::*, Application, CssProvider};
+use gtk4::{Application, CssProvider, gdk::Display, gio::File, prelude::*};
 use self_update::cargo_crate_version;
 use std::{env, process::exit};
 
-mod ssd;
 mod card;
 mod minicardstat;
 mod snapshot;
+mod ssd;
 
 const APP_ID: &str = "ekah.scu.cosssd";
 const BIN_PATH: &str = "/usr/bin/cos-ssd";
@@ -127,17 +127,26 @@ fn main() {
         Some("--maximize") | Some("-m") | Some("-M") => match args.get(2) {
             Some(app_id) => exit(minicardstat::maximize(app_id)),
             None => {
-                eprintln!("usage: cos-ssd -m <window_id|app_id>   (e.g. cos-ssd -m 41, cos-ssd -m kitty)");
+                eprintln!(
+                    "usage: cos-ssd -m <window_id|app_id>   (e.g. cos-ssd -m 41, cos-ssd -m kitty)"
+                );
                 exit(2);
             }
         },
         Some("--help") | Some("-H") => {
             println!("cos-ssd {}", env!("CARGO_PKG_VERSION"));
-            println!("Display Server-side decorations for niri (cynageOS)\n");
+            println!("Display Server-side decorations for cyri (cynageOS)\n");
             println!("  -V, --version        print version");
-            println!("  -U, --update         update from github.com/{}/{}", REPO_OWNER, REPO_NAME);
-            println!("  -C, --cards          list minimized windows (cards): id<TAB>app_id per line");
-            println!("  -m, --maximize ID|APP  maximize a minimized window by id, or every one of an app, e.g. -m 41 / -m kitty");
+            println!(
+                "  -U, --update         update from github.com/{}/{}",
+                REPO_OWNER, REPO_NAME
+            );
+            println!(
+                "  -C, --cards          list minimized windows (cards): id<TAB>app_id per line"
+            );
+            println!(
+                "  -m, --maximize ID|APP  maximize a minimized window by id, or every one of an app, e.g. -m 41 / -m kitty"
+            );
             println!("  -H, --help           show this help");
             exit(0);
         }

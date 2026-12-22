@@ -19,7 +19,7 @@ use gtk4::glib;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ pub fn socket_path() -> PathBuf {
     }
 }
 
-/// (niri window id, app_id)
+/// (cyri window id, app_id)
 pub type Mini = (u64, String);
 
 fn encode(entries: &[Mini]) -> Vec<u8> {
@@ -108,7 +108,9 @@ impl MiniCardBus {
                 thread::spawn(move || {
                     for conn in listener.incoming() {
                         let Ok(stream) = conn else { continue };
-                        let Ok(reader) = stream.try_clone() else { continue };
+                        let Ok(reader) = stream.try_clone() else {
+                            continue;
+                        };
                         // a stuck client must never block the bus
                         let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
                         let client: Client = Arc::new(Mutex::new(stream));
@@ -221,7 +223,9 @@ fn connect() -> Option<UnixStream> {
 
 // code based query for modules inside the capsule shell binary
 pub fn cbq_minimized() -> Vec<Mini> {
-    let Some(stream) = connect() else { return Vec::new(); };
+    let Some(stream) = connect() else {
+        return Vec::new();
+    };
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     match reader.read_line(&mut line) {
@@ -247,7 +251,9 @@ pub fn cbq_is_minimized_id(id: u64) -> bool {
 
 /// `cos-ssd -C`: print the minimized windows, one `id<TAB>app_id` per line.
 pub fn nlq() -> i32 {
-    let Some(stream) = connect() else { return 1; };
+    let Some(stream) = connect() else {
+        return 1;
+    };
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     match reader.read_line(&mut line) {
@@ -271,8 +277,12 @@ pub fn nlq() -> i32 {
 
 /// `cos-ssd -m <window_id|app_id>`: maximize that window / app.
 pub fn maximize(target: &str) -> i32 {
-    let Some(mut stream) = connect() else { return 1; };
-    let Ok(read_half) = stream.try_clone() else { return 1; };
+    let Some(mut stream) = connect() else {
+        return 1;
+    };
+    let Ok(read_half) = stream.try_clone() else {
+        return 1;
+    };
     let mut reader = BufReader::new(read_half);
 
     // the server always greets with the current state; skip it

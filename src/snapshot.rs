@@ -1,7 +1,7 @@
+use cyri_ipc::{Request, Response, socket::Socket};
 use gtk4::{ApplicationWindow, Box as GtkBox, Button, Entry, Label, Orientation, gdk, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use infoprober::{Document, Entry as ProbeEntry, Value};
-use niri_ipc::{Request, Response, socket::Socket};
 
 const SNAPSHOT_DIR: &str = "/var/lib/cynager/desktop";
 const SNAPSHOT_PATH: &str = "/var/lib/cynager/desktop/snapshot.probe";
@@ -165,7 +165,7 @@ fn cmdline(pid: Option<i32>, fallback: &str) -> String {
 pub fn save_snapshot(input_name: &str) -> Result<(), String> {
     let name = section_name(input_name).ok_or_else(|| "Enter a layout name".to_string())?;
 
-    let mut sock = Socket::connect().map_err(|e| format!("No niri socket: {e}"))?;
+    let mut sock = Socket::connect().map_err(|e| format!("No cyri socket: {e}"))?;
     let windows = match sock.send(Request::Windows) {
         Ok(Ok(Response::Windows(ws))) => ws,
         other => return Err(format!("Could not read windows: {other:?}")),
